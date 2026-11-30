@@ -35,6 +35,13 @@ To keep splits billing-neutral, `activeDiscounts` (the subscription's current `d
 - Phases that have not started yet keep the coupons and promotion codes they plan to redeem. References to discounts that are no longer active are dropped, since Stripe rejects them.
 - The legacy `coupon` field is folded into `discounts`, since Stripe rejects updates setting both.
 
+## Billing cycle resets
+
+A phase with `billing_cycle_anchor: "phase_start"` resets the billing cycle when it starts, billing a fresh period and crediting the unused time. The reset belongs to that phase alone:
+
+- Phases split from it do not copy the reset, so scheduled updates never move the renewal date.
+- A phase that resets the cycle is never merged into the phase before it, so a planned reset is kept even when both phases have the same items and discounts.
+
 ## Contributing
 
 To install dependencies:

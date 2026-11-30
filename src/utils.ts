@@ -199,6 +199,7 @@ export function mergeAdjacentPhaseUpdates(
 	for (const phase of phases) {
 		if (
 			previousPhase &&
+			phase.billing_cycle_anchor !== "phase_start" &&
 			haveSameItems(previousPhase, phase) &&
 			haveSameDiscounts(previousPhase, phase)
 		) {
@@ -298,6 +299,17 @@ export function applyPropertyUpdatesOnNewPhases(
 	});
 }
 
+/**
+ * A phase that resets the billing cycle bills a fresh period when it starts:
+ * copied onto the phases split from it, the reset would happen again at every
+ * split, moving the renewal date with each scheduled update.
+ */
+function keepBillingCycle(
+	phase: Stripe.SubscriptionScheduleUpdateParams.Phase,
+): Stripe.SubscriptionScheduleUpdateParams.Phase {
+	return { ...phase, billing_cycle_anchor: undefined };
+}
+
 export function buildPhaseListFromExistingPhasesAndPropertyUpdates(
 	existingPhases: Stripe.SubscriptionSchedule.Phase[],
 	propertyUpdates: ScheduledPropertyUpdates[],
@@ -364,12 +376,15 @@ export function buildPhaseListFromExistingPhasesAndPropertyUpdates(
 			latestPrecedingPhase,
 			activeDiscounts,
 		);
+		const phase = getPhaseUpdateParamsFromExistingPhase(latestPrecedingPhase, {
+			startDate: newPhaseBounds.start_date,
+			endDate: newPhaseBounds.end_date,
+			discounts,
+		});
+		const isSplitFromLatestPrecedingPhase =
+			newPhaseBounds.start_date !== latestPrecedingPhase.start_date;
 		newPhases.push(
-			getPhaseUpdateParamsFromExistingPhase(latestPrecedingPhase, {
-				startDate: newPhaseBounds.start_date,
-				endDate: newPhaseBounds.end_date,
-				discounts,
-			}),
+			isSplitFromLatestPrecedingPhase ? keepBillingCycle(phase) : phase,
 		);
 
 		// If this phase ends on the last bound, and there is a property update on that bound, we need to add an extra phase
@@ -385,11 +400,13 @@ export function buildPhaseListFromExistingPhasesAndPropertyUpdates(
 			!isCurrentPhaseEndingWithCancellation
 		) {
 			newPhases.push(
-				getPhaseUpdateParamsFromExistingPhase(latestPrecedingPhase, {
-					startDate: newPhaseBounds.end_date,
-					endDate: null,
-					discounts,
-				}),
+				keepBillingCycle(
+					getPhaseUpdateParamsFromExistingPhase(latestPrecedingPhase, {
+						startDate: newPhaseBounds.end_date,
+						endDate: null,
+						discounts,
+					}),
+				),
 			);
 		}
 	}

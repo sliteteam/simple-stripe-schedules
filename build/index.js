@@ -306,7 +306,7 @@ function mergeAdjacentPhaseUpdates(phases) {
   const mergedPhases = [];
   let previousPhase;
   for (const phase of phases) {
-    if (previousPhase && haveSameItems(previousPhase, phase) && haveSameDiscounts(previousPhase, phase)) {
+    if (previousPhase && phase.billing_cycle_anchor !== "phase_start" && haveSameItems(previousPhase, phase) && haveSameDiscounts(previousPhase, phase)) {
       previousPhase.end_date = phase.end_date;
     } else {
       mergedPhases.push(phase);
@@ -358,6 +358,9 @@ function applyPropertyUpdatesOnNewPhases(phasesList, propertyUpdates) {
     return updatedPhase;
   });
 }
+function keepBillingCycle(phase) {
+  return { ...phase, billing_cycle_anchor: undefined };
+}
 function buildPhaseListFromExistingPhasesAndPropertyUpdates(existingPhases, propertyUpdates, cancelAt, end_behavior, activeDiscounts) {
   const newPhases = [];
   const phaseBounds = new Set(existingPhases.reduce((acc, phase) => [...acc, phase.start_date, phase.end_date], []));
@@ -388,20 +391,22 @@ function buildPhaseListFromExistingPhasesAndPropertyUpdates(existingPhases, prop
       throw new Error(`No previous phase to base the new phase on`);
     }
     const discounts = resolvePhaseDiscounts(latestPrecedingPhase, activeDiscounts);
-    newPhases.push(getPhaseUpdateParamsFromExistingPhase(latestPrecedingPhase, {
+    const phase = getPhaseUpdateParamsFromExistingPhase(latestPrecedingPhase, {
       startDate: newPhaseBounds.start_date,
       endDate: newPhaseBounds.end_date,
       discounts
-    }));
+    });
+    const isSplitFromLatestPrecedingPhase = newPhaseBounds.start_date !== latestPrecedingPhase.start_date;
+    newPhases.push(isSplitFromLatestPrecedingPhase ? keepBillingCycle(phase) : phase);
     const isLastPhase = newPhaseBounds.end_date === newPhasesBounds.at(-1);
     const isCurrentPhaseEndingWithAPropertyUpdate = propertyUpdateTimestamps.includes(newPhaseBounds.end_date);
     const isCurrentPhaseEndingWithCancellation = newPhaseBounds.end_date === cancelAt || end_behavior === "cancel" && isLastPhase;
     if (isLastPhase && isCurrentPhaseEndingWithAPropertyUpdate && !isCurrentPhaseEndingWithCancellation) {
-      newPhases.push(getPhaseUpdateParamsFromExistingPhase(latestPrecedingPhase, {
+      newPhases.push(keepBillingCycle(getPhaseUpdateParamsFromExistingPhase(latestPrecedingPhase, {
         startDate: newPhaseBounds.end_date,
         endDate: null,
         discounts
-      }));
+      })));
     }
   }
   assertPhasesAreContinuous(newPhases);
