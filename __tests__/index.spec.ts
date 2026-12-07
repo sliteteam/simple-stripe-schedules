@@ -47,6 +47,21 @@ const DEFAULT_ITEM_PROPERTIES: Stripe.SubscriptionSchedule.Phase.Item = {
 	price: "price1",
 };
 
+function seatItem(
+	price: string,
+	quantity: number,
+): Stripe.SubscriptionSchedule.Phase.Item {
+	return { ...DEFAULT_ITEM_PROPERTIES, plan: price, price, quantity };
+}
+
+function summarizePhase(phase: Stripe.SubscriptionScheduleUpdateParams.Phase) {
+	return {
+		start_date: phase.start_date,
+		end_date: phase.end_date,
+		items: phase.items.map((item) => `${item.price}:${item.quantity}`),
+	};
+}
+
 describe("scheduleSubscriptionUpdates", () => {
 	beforeAll(() => {
 		timekeeper.freeze("2025-02-05T15:00:00Z");
@@ -1226,9 +1241,268 @@ describe("scheduleSubscriptionUpdates", () => {
 			expect(() =>
 				scheduleSubscriptionUpdates(
 					buildSchedule([currentPhase, nextPhase]),
-					{ activeDiscounts: [] },
+					{
+						activeDiscounts: [],
+						propertyUpdates: [
+							{ itemIndex: 0, quantity: 11, scheduled_at: t2 },
+						],
+					},
 				),
-			).toThrow();
+			).toThrow(
+				"Current and future phases must all have the same number of items (expected 2, got 1)",
+			);
+		});
+
+		it("Keeps phases with different item counts when no update targets an item by index", () => {
+			const t0 = getUnixTime(addDays(new Date(), -20));
+			const t1 = getUnixTime(addDays(new Date(), 5));
+			const t2 = getUnixTime(addDays(new Date(), 10));
+			const phases = scheduleSubscriptionUpdates(
+				buildSchedule([
+					{
+						...DEFAULT_PHASE_PROPERTIES,
+						start_date: t0,
+						end_date: t1,
+						items: [seatItem("reader", 10), seatItem("writer", 3)],
+					},
+					{
+						...DEFAULT_PHASE_PROPERTIES,
+						start_date: t1,
+						end_date: t2,
+						items: [seatItem("reader", 10)],
+					},
+				]),
+				{ activeDiscounts: [] },
+			);
+
+			expect(phases.map(summarizePhase)).toEqual([
+				{ start_date: t0, end_date: t1, items: ["reader:10", "writer:3"] },
+				{ start_date: t1, end_date: t2, items: ["reader:10"] },
+			]);
+		});
+
+		describe("item selectors", () => {
+			const selectWriter = (
+				items: Stripe.SubscriptionScheduleUpdateParams.Phase.Item[],
+			) => items.findIndex((item) => item.price?.startsWith("writer"));
+
+			it("Targets the selected item in phases that hold different items", () => {
+				const t0 = getUnixTime(addDays(new Date(), -20));
+				const tEndOfDay = getUnixTime(endOfDay(new Date()));
+				const tRenewal = getUnixTime(addDays(new Date(), 10));
+				const tEnd = getUnixTime(addDays(new Date(), 40));
+
+				const phases = scheduleSubscriptionUpdates(
+					buildSchedule([
+						{
+							...DEFAULT_PHASE_PROPERTIES,
+							start_date: t0,
+							end_date: tRenewal,
+							items: [seatItem("reader", 10), seatItem("writer", 3)],
+						},
+						{
+							...DEFAULT_PHASE_PROPERTIES,
+							start_date: tRenewal,
+							end_date: tEnd,
+							items: [
+								seatItem("extra", 10000),
+								seatItem("reader", 10),
+								seatItem("writer", 3),
+							],
+						},
+					]),
+					{
+						activeDiscounts: [],
+						propertyUpdates: [
+							{
+								selectItem: selectWriter,
+								quantity: 5,
+								scheduled_at: tEndOfDay,
+							},
+							{
+								selectItem: selectWriter,
+								quantity: 4,
+								scheduled_at: tRenewal,
+							},
+						],
+					},
+				);
+
+				expect(phases.map(summarizePhase)).toEqual([
+					{
+						start_date: t0,
+						end_date: tEndOfDay,
+						items: ["reader:10", "writer:3"],
+					},
+					{
+						start_date: tEndOfDay,
+						end_date: tRenewal,
+						items: ["reader:10", "writer:5"],
+					},
+					{
+						start_date: tRenewal,
+						end_date: tEnd,
+						items: ["extra:10000", "reader:10", "writer:4"],
+					},
+				]);
+			});
+
+			it("Follows the selected item through a price change planned by a later phase", () => {
+				const t0 = getUnixTime(addDays(new Date(), -20));
+				const tEndOfDay = getUnixTime(endOfDay(new Date()));
+				const tRenewal = getUnixTime(addDays(new Date(), 10));
+				const tEnd = getUnixTime(addDays(new Date(), 40));
+
+				const phases = scheduleSubscriptionUpdates(
+					buildSchedule([
+						{
+							...DEFAULT_PHASE_PROPERTIES,
+							start_date: t0,
+							end_date: tRenewal,
+							items: [seatItem("reader", 10), seatItem("writer", 3)],
+						},
+						{
+							...DEFAULT_PHASE_PROPERTIES,
+							start_date: tRenewal,
+							end_date: tEnd,
+							items: [seatItem("reader", 10), seatItem("writer-yearly", 3)],
+						},
+					]),
+					{
+						activeDiscounts: [],
+						propertyUpdates: [
+							{
+								selectItem: selectWriter,
+								quantity: 5,
+								scheduled_at: tEndOfDay,
+							},
+						],
+					},
+				);
+
+				expect(phases.map(summarizePhase)).toEqual([
+					{
+						start_date: t0,
+						end_date: tEndOfDay,
+						items: ["reader:10", "writer:3"],
+					},
+					{
+						start_date: tEndOfDay,
+						end_date: tRenewal,
+						items: ["reader:10", "writer:5"],
+					},
+					{
+						start_date: tRenewal,
+						end_date: tEnd,
+						items: ["reader:10", "writer-yearly:5"],
+					},
+				]);
+			});
+
+			it("Resolves every selector on the phase as it stands before the updates", () => {
+				const t0 = getUnixTime(addDays(new Date(), -20));
+				const tRenewal = getUnixTime(addDays(new Date(), 10));
+				const selectReader = (
+					items: Stripe.SubscriptionScheduleUpdateParams.Phase.Item[],
+				) => items.findIndex((item) => item.price === "reader");
+
+				const phases = scheduleSubscriptionUpdates(
+					buildSchedule([
+						{
+							...DEFAULT_PHASE_PROPERTIES,
+							start_date: t0,
+							end_date: tRenewal,
+							items: [seatItem("reader", 10), seatItem("writer", 3)],
+						},
+					]),
+					{
+						activeDiscounts: [],
+						propertyUpdates: [
+							{
+								selectItem: selectWriter,
+								price: "reader-yearly",
+								scheduled_at: tRenewal,
+							},
+							{
+								selectItem: selectReader,
+								price: "writer-yearly",
+								scheduled_at: tRenewal,
+							},
+						],
+					},
+				);
+
+				expect(summarizePhase(phases[1]).items).toEqual([
+					"writer-yearly:10",
+					"reader-yearly:3",
+				]);
+			});
+
+			it("Throws when the selector finds no item in a phase the update applies to", () => {
+				const t0 = getUnixTime(addDays(new Date(), -20));
+				const tRenewal = getUnixTime(addDays(new Date(), 10));
+				const tEnd = getUnixTime(addDays(new Date(), 40));
+
+				expect(() =>
+					scheduleSubscriptionUpdates(
+						buildSchedule([
+							{
+								...DEFAULT_PHASE_PROPERTIES,
+								start_date: t0,
+								end_date: tRenewal,
+								items: [seatItem("reader", 10), seatItem("writer", 3)],
+							},
+							{
+								...DEFAULT_PHASE_PROPERTIES,
+								start_date: tRenewal,
+								end_date: tEnd,
+								items: [seatItem("reader", 10)],
+							},
+						]),
+						{
+							activeDiscounts: [],
+							propertyUpdates: [
+								{
+									selectItem: selectWriter,
+									quantity: 5,
+									scheduled_at: getUnixTime(endOfDay(new Date())),
+								},
+							],
+						},
+					),
+				).toThrow(
+					`Item selector returned -1 for the phase starting at ${tRenewal}, which has 1 item(s)`,
+				);
+			});
+
+			it("Throws when an update passes both an itemIndex and a selector", () => {
+				const t0 = getUnixTime(addDays(new Date(), -20));
+				const tRenewal = getUnixTime(addDays(new Date(), 10));
+
+				expect(() =>
+					scheduleSubscriptionUpdates(
+						buildSchedule([
+							{
+								...DEFAULT_PHASE_PROPERTIES,
+								start_date: t0,
+								end_date: tRenewal,
+								items: [seatItem("reader", 10), seatItem("writer", 3)],
+							},
+						]),
+						{
+							activeDiscounts: [],
+							propertyUpdates: [
+								{
+									itemIndex: 1,
+									selectItem: selectWriter,
+									quantity: 5,
+									scheduled_at: tRenewal,
+								},
+							],
+						},
+					),
+				).toThrow("either itemIndex or selectItem, not both");
+			});
 		});
 
 		it("Ignores past phases when checking item count consistency", () => {

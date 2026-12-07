@@ -8,7 +8,7 @@ import {
 	haveSameDiscounts,
 	resolvePhaseDiscounts,
 } from "./discounts";
-import type { ScheduledPropertyUpdates } from "./types";
+import type { ItemSelector, ScheduledPropertyUpdates } from "./types";
 
 function getItemPriceId(
 	item:
@@ -31,7 +31,10 @@ export function getPhaseUpdateParamsFromExistingPhase(
 		endDate,
 		discounts,
 	}: {
-		propertiesToApply?: Omit<ScheduledPropertyUpdates, "scheduled_at">;
+		propertiesToApply?: Omit<
+			ScheduledPropertyUpdates,
+			"scheduled_at" | "selectItem"
+		>;
 		startDate?: number;
 		endDate?: number | null;
 		discounts?: Stripe.SubscriptionScheduleUpdateParams.Phase.Discount[];
@@ -130,16 +133,13 @@ export function assertCurrentAndFuturePhasesHaveConsistentItemCount(
 }
 
 export function assertItemIndexInBounds(
-	propertyUpdates: ScheduledPropertyUpdates[],
+	itemIndexes: number[],
 	itemCount: number,
 ) {
-	for (const update of propertyUpdates) {
-		if (update.itemIndex === undefined) {
-			continue;
-		}
-		if (update.itemIndex < 0 || update.itemIndex >= itemCount) {
+	for (const itemIndex of itemIndexes) {
+		if (itemIndex < 0 || itemIndex >= itemCount) {
 			throw new Error(
-				`itemIndex ${update.itemIndex} is out of bounds for phases with ${itemCount} item(s)`,
+				`itemIndex ${itemIndex} is out of bounds for phases with ${itemCount} item(s)`,
 			);
 		}
 	}
@@ -227,38 +227,54 @@ export function removePastPhases(
 	);
 }
 
-export function compilePropertyUpdates(
-	propertyUpdates: ScheduledPropertyUpdates[],
-) {
-	const result = propertyUpdates.reduce(
-		(acc, propertyUpdate) => ({ ...acc, ...propertyUpdate }),
-		propertyUpdates[0],
-	);
-	return result;
-}
-
-type NormalizedScheduledPropertyUpdates = ScheduledPropertyUpdates & {
-	itemIndex: number;
+export type NormalizedScheduledPropertyUpdates = Omit<
+	ScheduledPropertyUpdates,
+	"itemIndex" | "selectItem"
+> & {
+	target: number | ItemSelector;
 };
 
+function resolveTargetItemIndex(
+	phase: Stripe.SubscriptionScheduleUpdateParams.Phase,
+	target: number | ItemSelector,
+): number {
+	if (typeof target === "number") {
+		return target;
+	}
+	const itemIndex = target(phase.items);
+	if (
+		!Number.isInteger(itemIndex) ||
+		itemIndex < 0 ||
+		itemIndex >= phase.items.length
+	) {
+		throw new Error(
+			`Item selector returned ${itemIndex} for the phase starting at ${phase.start_date}, which has ${phase.items.length} item(s)`,
+		);
+	}
+	return itemIndex;
+}
+
 /**
- * Groups property updates by their target itemIndex, then compiles each group
- * so the latest update per item wins. Updates to distinct items remain independent.
+ * Groups property updates by their target, then compiles each group so the
+ * latest update per item wins. Updates to distinct items remain independent.
  */
 function compilePropertyUpdatesPerItem(
 	propertyUpdates: NormalizedScheduledPropertyUpdates[],
 ): NormalizedScheduledPropertyUpdates[] {
-	const groups = new Map<number, NormalizedScheduledPropertyUpdates[]>();
+	const groups = new Map<
+		number | ItemSelector,
+		NormalizedScheduledPropertyUpdates[]
+	>();
 	for (const update of propertyUpdates) {
-		const existing = groups.get(update.itemIndex);
+		const existing = groups.get(update.target);
 		if (existing) {
 			existing.push(update);
 		} else {
-			groups.set(update.itemIndex, [update]);
+			groups.set(update.target, [update]);
 		}
 	}
-	return [...groups.values()].map(
-		(group) => compilePropertyUpdates(group) as NormalizedScheduledPropertyUpdates,
+	return [...groups.values()].map((group) =>
+		group.reduce((acc, update) => ({ ...acc, ...update })),
 	);
 }
 
@@ -267,7 +283,7 @@ export function applyPropertyUpdatesOnNewPhases(
 	propertyUpdates: NormalizedScheduledPropertyUpdates[],
 ) {
 	const activePropertiesPerItem = new Map<
-		number,
+		number | ItemSelector,
 		NormalizedScheduledPropertyUpdates
 	>();
 	return phasesList.map((phase) => {
@@ -279,18 +295,27 @@ export function applyPropertyUpdatesOnNewPhases(
 		const compiledUpdatesForThisPhase =
 			compilePropertyUpdatesPerItem(updatesForThisPhase);
 		for (const update of compiledUpdatesForThisPhase) {
-			const existing = activePropertiesPerItem.get(update.itemIndex) ?? {
+			const existing = activePropertiesPerItem.get(update.target) ?? {
 				scheduled_at: 0,
-				itemIndex: update.itemIndex,
+				target: update.target,
 			};
-			activePropertiesPerItem.set(update.itemIndex, {
+			activePropertiesPerItem.set(update.target, {
 				...existing,
 				...update,
 			});
 		}
 
+		// Targets are resolved on the phase as it stands before any update, so
+		// that a selector never sees another update's price change.
+		const resolvedUpdates = [...activePropertiesPerItem.values()].map(
+			({ target, ...properties }) => ({
+				...properties,
+				itemIndex: resolveTargetItemIndex(phase, target),
+			}),
+		);
+
 		let updatedPhase = phase;
-		for (const propertiesToApply of activePropertiesPerItem.values()) {
+		for (const propertiesToApply of resolvedUpdates) {
 			updatedPhase = getPhaseUpdateParamsFromExistingPhase(updatedPhase, {
 				propertiesToApply,
 			});

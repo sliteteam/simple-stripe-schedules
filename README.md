@@ -25,6 +25,27 @@ const updatedPhases = scheduleSubscriptionUpdates(schedule, {
 await stripe.subscriptionSchedules.update(schedule.id, { phases: updatedPhases })
 ```
 
+## Subscriptions with several items
+
+On a phase holding several items, each update names the item it changes, in one of two ways:
+
+- `itemIndex`: the position of the item. It requires every current and future phase to hold the same number of items.
+- `selectItem`: a function receiving the items of a phase and returning the position of the targeted one. It is called on every phase the update applies to, so phases may hold different items, in a different order, or plan a price change. Scheduling throws if it returns a position that is not in the phase.
+
+```ts
+const selectSeats = (items) => items.findIndex((item) => seatPriceIds.includes(item.price))
+
+scheduleSubscriptionUpdates(schedule, {
+  activeDiscounts: subscription.discounts,
+  propertyUpdates: [
+    { selectItem: selectSeats, quantity: 6, scheduled_at: 1739538925 },
+    { selectItem: selectSeats, quantity: 42, scheduled_at: 1747221323 },
+  ],
+})
+```
+
+Updates target the same item when they share the same selector function, so reuse one function across the updates of an item. Selectors see each phase as it stands before the updates.
+
 ## Discounts
 
 When a phase starts, Stripe redeems the phase's coupons again unless a discount from the same coupon is still active. Splitting a phase therefore creates new redemption points: once the original discount expired, copying its coupon onto the phases cut from it would grant the discount a second time, mid-period.

@@ -265,13 +265,10 @@ function assertCurrentAndFuturePhasesHaveConsistentItemCount(phases) {
     }
   }
 }
-function assertItemIndexInBounds(propertyUpdates, itemCount) {
-  for (const update of propertyUpdates) {
-    if (update.itemIndex === undefined) {
-      continue;
-    }
-    if (update.itemIndex < 0 || update.itemIndex >= itemCount) {
-      throw new Error(`itemIndex ${update.itemIndex} is out of bounds for phases with ${itemCount} item(s)`);
+function assertItemIndexInBounds(itemIndexes, itemCount) {
+  for (const itemIndex of itemIndexes) {
+    if (itemIndex < 0 || itemIndex >= itemCount) {
+      throw new Error(`itemIndex ${itemIndex} is out of bounds for phases with ${itemCount} item(s)`);
     }
   }
 }
@@ -318,21 +315,27 @@ function mergeAdjacentPhaseUpdates(phases) {
 function removePastPhases(phases) {
   return phases.filter((phase) => phase.end_date === undefined || phase.end_date !== "now" && phase.end_date > new Date().getTime() / 1000);
 }
-function compilePropertyUpdates(propertyUpdates) {
-  const result = propertyUpdates.reduce((acc, propertyUpdate) => ({ ...acc, ...propertyUpdate }), propertyUpdates[0]);
-  return result;
+function resolveTargetItemIndex(phase, target) {
+  if (typeof target === "number") {
+    return target;
+  }
+  const itemIndex = target(phase.items);
+  if (!Number.isInteger(itemIndex) || itemIndex < 0 || itemIndex >= phase.items.length) {
+    throw new Error(`Item selector returned ${itemIndex} for the phase starting at ${phase.start_date}, which has ${phase.items.length} item(s)`);
+  }
+  return itemIndex;
 }
 function compilePropertyUpdatesPerItem(propertyUpdates) {
   const groups = new Map;
   for (const update of propertyUpdates) {
-    const existing = groups.get(update.itemIndex);
+    const existing = groups.get(update.target);
     if (existing) {
       existing.push(update);
     } else {
-      groups.set(update.itemIndex, [update]);
+      groups.set(update.target, [update]);
     }
   }
-  return [...groups.values()].map((group) => compilePropertyUpdates(group));
+  return [...groups.values()].map((group) => group.reduce((acc, update) => ({ ...acc, ...update })));
 }
 function applyPropertyUpdatesOnNewPhases(phasesList, propertyUpdates) {
   const activePropertiesPerItem = new Map;
@@ -340,17 +343,21 @@ function applyPropertyUpdatesOnNewPhases(phasesList, propertyUpdates) {
     const updatesForThisPhase = propertyUpdates.filter((propertyUpdate) => propertyUpdate.scheduled_at === phase.start_date);
     const compiledUpdatesForThisPhase = compilePropertyUpdatesPerItem(updatesForThisPhase);
     for (const update of compiledUpdatesForThisPhase) {
-      const existing = activePropertiesPerItem.get(update.itemIndex) ?? {
+      const existing = activePropertiesPerItem.get(update.target) ?? {
         scheduled_at: 0,
-        itemIndex: update.itemIndex
+        target: update.target
       };
-      activePropertiesPerItem.set(update.itemIndex, {
+      activePropertiesPerItem.set(update.target, {
         ...existing,
         ...update
       });
     }
+    const resolvedUpdates = [...activePropertiesPerItem.values()].map(({ target, ...properties }) => ({
+      ...properties,
+      itemIndex: resolveTargetItemIndex(phase, target)
+    }));
     let updatedPhase = phase;
-    for (const propertiesToApply of activePropertiesPerItem.values()) {
+    for (const propertiesToApply of resolvedUpdates) {
       updatedPhase = getPhaseUpdateParamsFromExistingPhase(updatedPhase, {
         propertiesToApply
       });
@@ -420,22 +427,29 @@ function scheduleSubscriptionUpdates(schedule, {
   activeDiscounts
 }) {
   const { phases: existingPhases, end_behavior } = schedule;
-  if (existingPhases) {
-    assertCurrentAndFuturePhasesHaveConsistentItemCount(existingPhases);
-  }
   const now = Date.now() / 1000;
   const firstRelevantPhase = existingPhases?.find((phase) => !phase.end_date || phase.end_date > now);
-  const normalizedPropertyUpdates = propertyUpdates?.map((update) => {
-    if (update.itemIndex !== undefined) {
-      return { ...update, itemIndex: update.itemIndex };
+  const normalizedPropertyUpdates = propertyUpdates?.map(({ itemIndex, selectItem, ...update }) => {
+    if (selectItem && itemIndex !== undefined) {
+      throw new Error(`An update targets its item with either itemIndex or selectItem, not both`);
+    }
+    if (selectItem) {
+      return { ...update, target: selectItem };
+    }
+    if (itemIndex !== undefined) {
+      return { ...update, target: itemIndex };
     }
     if (firstRelevantPhase && firstRelevantPhase.items.length > 1) {
       throw new Error(`Phase has multiple items but no itemIndex was provided to target the update`);
     }
-    return { ...update, itemIndex: 0 };
+    return { ...update, target: 0 };
   });
-  if (firstRelevantPhase && normalizedPropertyUpdates?.length) {
-    assertItemIndexInBounds(normalizedPropertyUpdates, firstRelevantPhase.items.length);
+  const targetedItemIndexes = (normalizedPropertyUpdates ?? []).map((update) => update.target).filter((target) => typeof target === "number");
+  if (existingPhases && targetedItemIndexes.length) {
+    assertCurrentAndFuturePhasesHaveConsistentItemCount(existingPhases);
+  }
+  if (firstRelevantPhase) {
+    assertItemIndexInBounds(targetedItemIndexes, firstRelevantPhase.items.length);
   }
   if (!normalizedPropertyUpdates?.length && !cancelAt) {
     if (!existingPhases) {
