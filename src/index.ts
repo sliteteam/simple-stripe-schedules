@@ -8,12 +8,13 @@ import {
 	buildPhaseListFromExistingPhasesAndPropertyUpdates,
 	getPhaseUpdateParamsFromExistingPhase,
 	mergeAdjacentPhaseUpdates,
+	type NormalizedScheduledPropertyUpdates,
 	removePastPhases,
 } from "./utils";
 import { type ActiveDiscount, resolvePhaseDiscounts } from "./discounts";
-import type { ScheduledPropertyUpdates } from "./types";
+import type { ItemSelector, ScheduledPropertyUpdates } from "./types";
 
-export type { ActiveDiscount };
+export type { ActiveDiscount, ItemSelector, ScheduledPropertyUpdates };
 
 /**
  * Schedules a value change for a property (quantity, price...) at a specific time.
@@ -41,34 +42,49 @@ export function scheduleSubscriptionUpdates(
 ): Stripe.SubscriptionScheduleUpdateParams.Phase[] {
 	const { phases: existingPhases, end_behavior } = schedule;
 
-	if (existingPhases) {
-		assertCurrentAndFuturePhasesHaveConsistentItemCount(existingPhases);
-	}
-
 	const now = Date.now() / 1000;
 	const firstRelevantPhase = existingPhases?.find(
 		(phase) => !phase.end_date || phase.end_date > now,
 	);
 
-	// Default itemIndex to 0 for backwards compatibility on single-item phases.
-	// On multi-item phases, callers must target explicitly.
-	const normalizedPropertyUpdates: (ScheduledPropertyUpdates & {
-		itemIndex: number;
-	})[] | undefined = propertyUpdates?.map((update) => {
-		if (update.itemIndex !== undefined) {
-			return { ...update, itemIndex: update.itemIndex };
-		}
-		if (firstRelevantPhase && firstRelevantPhase.items.length > 1) {
-			throw new Error(
-				`Phase has multiple items but no itemIndex was provided to target the update`,
-			);
-		}
-		return { ...update, itemIndex: 0 };
-	});
+	// Default the target to the first item for backwards compatibility on
+	// single-item phases. On multi-item phases, callers must target explicitly.
+	const normalizedPropertyUpdates:
+		| NormalizedScheduledPropertyUpdates[]
+		| undefined = propertyUpdates?.map(
+		({ itemIndex, selectItem, ...update }) => {
+			if (selectItem && itemIndex !== undefined) {
+				throw new Error(
+					`An update targets its item with either itemIndex or selectItem, not both`,
+				);
+			}
+			if (selectItem) {
+				return { ...update, target: selectItem };
+			}
+			if (itemIndex !== undefined) {
+				return { ...update, target: itemIndex };
+			}
+			if (firstRelevantPhase && firstRelevantPhase.items.length > 1) {
+				throw new Error(
+					`Phase has multiple items but no itemIndex was provided to target the update`,
+				);
+			}
+			return { ...update, target: 0 };
+		},
+	);
 
-	if (firstRelevantPhase && normalizedPropertyUpdates?.length) {
+	// A position only designates the same item in every phase when they all
+	// hold the same items: selectors are checked on each phase they resolve on.
+	const targetedItemIndexes = (normalizedPropertyUpdates ?? [])
+		.map((update) => update.target)
+		.filter((target) => typeof target === "number");
+
+	if (existingPhases && targetedItemIndexes.length) {
+		assertCurrentAndFuturePhasesHaveConsistentItemCount(existingPhases);
+	}
+	if (firstRelevantPhase) {
 		assertItemIndexInBounds(
-			normalizedPropertyUpdates,
+			targetedItemIndexes,
 			firstRelevantPhase.items.length,
 		);
 	}
