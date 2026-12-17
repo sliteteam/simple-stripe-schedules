@@ -1,6 +1,8 @@
 import type Stripe from "stripe";
 
-export type ActiveDiscount = string | Pick<Stripe.Discount, "id">;
+export type ActiveDiscount =
+	| string
+	| (Pick<Stripe.Discount, "id"> & Partial<Pick<Stripe.Discount, "end">>);
 
 type PhaseDiscountParams = Stripe.SubscriptionScheduleUpdateParams.Phase.Discount;
 
@@ -48,6 +50,10 @@ export function convertPhaseDiscountsToUpdateParams(
 	return discounts;
 }
 
+function getPhaseStart(start: number | "now" | undefined) {
+	return typeof start === "number" ? start : Date.now() / 1000;
+}
+
 /**
  * When a phase starts, Stripe redeems its coupons again unless a discount from the
  * same coupon is still active. A phase that already started has redeemed its coupons,
@@ -55,26 +61,39 @@ export function convertPhaseDiscountsToUpdateParams(
  * that keeps a live discount running and never redeems an expired one again.
  * A phase that has not started keeps the redemptions it plans, minus references to
  * discounts that are no longer active, which Stripe rejects.
+ * Stripe also rejects a reference to a discount that ends by the time the phase
+ * starts: `startsAt` is the start of the phase being built, which is later than
+ * the start of `phase` when it is cut from it. Only expanded discounts tell when
+ * they end.
  */
 export function resolvePhaseDiscounts(
 	phase: PhaseWithDiscounts & {
 		start_date?: Stripe.SubscriptionSchedule.Phase["start_date"] | "now";
 	},
 	activeDiscounts: ActiveDiscount[],
+	startsAt: number | "now" | undefined = phase.start_date,
 ): PhaseDiscountParams[] {
-	const activeDiscountIds = activeDiscounts.map(getId);
+	const phaseStart = getPhaseStart(startsAt);
+	const runningDiscountIds = activeDiscounts
+		.filter(
+			(discount) =>
+				typeof discount === "string" ||
+				discount.end == null ||
+				discount.end > phaseStart,
+		)
+		.map(getId);
 	const hasStarted =
 		phase.start_date === "now" ||
 		(phase.start_date !== undefined && phase.start_date <= Date.now() / 1000);
 
 	if (hasStarted) {
-		return activeDiscountIds.map((discount) => ({ discount }));
+		return runningDiscountIds.map((discount) => ({ discount }));
 	}
 
 	return convertPhaseDiscountsToUpdateParams(phase).filter(
 		(discount) =>
 			discount.discount === undefined ||
-			activeDiscountIds.includes(discount.discount),
+			runningDiscountIds.includes(discount.discount),
 	);
 }
 

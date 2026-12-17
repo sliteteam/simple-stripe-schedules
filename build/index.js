@@ -57,13 +57,17 @@ function convertPhaseDiscountsToUpdateParams(phase) {
   }
   return discounts;
 }
-function resolvePhaseDiscounts(phase, activeDiscounts) {
-  const activeDiscountIds = activeDiscounts.map(getId);
+function getPhaseStart(start) {
+  return typeof start === "number" ? start : Date.now() / 1000;
+}
+function resolvePhaseDiscounts(phase, activeDiscounts, startsAt = phase.start_date) {
+  const phaseStart = getPhaseStart(startsAt);
+  const runningDiscountIds = activeDiscounts.filter((discount) => typeof discount === "string" || discount.end == null || discount.end > phaseStart).map(getId);
   const hasStarted = phase.start_date === "now" || phase.start_date !== undefined && phase.start_date <= Date.now() / 1000;
   if (hasStarted) {
-    return activeDiscountIds.map((discount) => ({ discount }));
+    return runningDiscountIds.map((discount) => ({ discount }));
   }
-  return convertPhaseDiscountsToUpdateParams(phase).filter((discount) => discount.discount === undefined || activeDiscountIds.includes(discount.discount));
+  return convertPhaseDiscountsToUpdateParams(phase).filter((discount) => discount.discount === undefined || runningDiscountIds.includes(discount.discount));
 }
 function discountKey(discount) {
   return [discount.coupon, discount.discount, discount.promotion_code].join(":");
@@ -397,7 +401,7 @@ function buildPhaseListFromExistingPhasesAndPropertyUpdates(existingPhases, prop
     if (!latestPrecedingPhase) {
       throw new Error(`No previous phase to base the new phase on`);
     }
-    const discounts = resolvePhaseDiscounts(latestPrecedingPhase, activeDiscounts);
+    const discounts = resolvePhaseDiscounts(latestPrecedingPhase, activeDiscounts, newPhaseBounds.start_date);
     const phase = getPhaseUpdateParamsFromExistingPhase(latestPrecedingPhase, {
       startDate: newPhaseBounds.start_date,
       endDate: newPhaseBounds.end_date,
@@ -412,7 +416,7 @@ function buildPhaseListFromExistingPhasesAndPropertyUpdates(existingPhases, prop
       newPhases.push(keepBillingCycle(getPhaseUpdateParamsFromExistingPhase(latestPrecedingPhase, {
         startDate: newPhaseBounds.end_date,
         endDate: null,
-        discounts
+        discounts: resolvePhaseDiscounts(latestPrecedingPhase, activeDiscounts, newPhaseBounds.end_date)
       })));
     }
   }

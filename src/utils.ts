@@ -400,6 +400,7 @@ export function buildPhaseListFromExistingPhasesAndPropertyUpdates(
 		const discounts = resolvePhaseDiscounts(
 			latestPrecedingPhase,
 			activeDiscounts,
+			newPhaseBounds.start_date,
 		);
 		const phase = getPhaseUpdateParamsFromExistingPhase(latestPrecedingPhase, {
 			startDate: newPhaseBounds.start_date,
@@ -429,7 +430,11 @@ export function buildPhaseListFromExistingPhasesAndPropertyUpdates(
 					getPhaseUpdateParamsFromExistingPhase(latestPrecedingPhase, {
 						startDate: newPhaseBounds.end_date,
 						endDate: null,
-						discounts,
+						discounts: resolvePhaseDiscounts(
+							latestPrecedingPhase,
+							activeDiscounts,
+							newPhaseBounds.end_date,
+						),
 					}),
 				),
 			);

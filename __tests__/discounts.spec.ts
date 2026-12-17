@@ -187,6 +187,130 @@ describe("discounts on scheduled phases", () => {
 		});
 	});
 
+	describe("a discount that ends before a phase starts", () => {
+		function scheduleDecreaseAtRenewal(
+			existingPhases: Stripe.SubscriptionSchedule.Phase[],
+			activeDiscounts: Parameters<
+				typeof scheduleSubscriptionUpdates
+			>[1]["activeDiscounts"],
+		) {
+			return scheduleSubscriptionUpdates(buildSchedule(existingPhases), {
+				activeDiscounts,
+				propertyUpdates: [
+					{ quantity: 41, scheduled_at: endOfToday },
+					{ quantity: 30, scheduled_at: renewal },
+				],
+			});
+		}
+
+		it("leaves a discount ending at renewal out of the phase starting at renewal", () => {
+			const currentPhase = buildPhase({
+				start: periodStart,
+				end: getUnixTime(addDays(new Date(renewal * 1000), 365)),
+				quantity: 41,
+				discounts: [phaseDiscount({ discount: ACTIVE_DISCOUNT })],
+			});
+
+			const phases = scheduleDecreaseAtRenewal(
+				[currentPhase],
+				[{ id: ACTIVE_DISCOUNT, end: renewal }],
+			);
+
+			expect(phases).toHaveLength(2);
+			expect(phases[0].discounts).toEqual([{ discount: ACTIVE_DISCOUNT }]);
+			expect(phases[1].start_date).toBe(renewal);
+			expect(phases[1].discounts).toEqual([]);
+		});
+
+		it("keeps a discount ending mid-period on the phases starting before its end", () => {
+			const currentPhase = buildPhase({
+				start: periodStart,
+				end: getUnixTime(addDays(new Date(renewal * 1000), 365)),
+				quantity: 40,
+				discounts: [phaseDiscount({ discount: ACTIVE_DISCOUNT })],
+			});
+			const discountEnd = getUnixTime(addDays(new Date(), 30));
+
+			const phases = scheduleDecreaseAtRenewal(
+				[currentPhase],
+				[{ id: ACTIVE_DISCOUNT, end: discountEnd }],
+			);
+
+			expect(phases).toHaveLength(3);
+			expect(phases[0].discounts).toEqual([{ discount: ACTIVE_DISCOUNT }]);
+			expect(phases[1].start_date).toBe(endOfToday);
+			expect(phases[1].discounts).toEqual([{ discount: ACTIVE_DISCOUNT }]);
+			expect(phases[2].start_date).toBe(renewal);
+			expect(phases[2].discounts).toEqual([]);
+		});
+
+		it("leaves it out of the phase added after the last one", () => {
+			const currentPhase = buildPhase({
+				start: periodStart,
+				end: renewal,
+				quantity: 41,
+				discounts: [phaseDiscount({ discount: ACTIVE_DISCOUNT })],
+			});
+
+			const phases = scheduleDecreaseAtRenewal(
+				[currentPhase],
+				[{ id: ACTIVE_DISCOUNT, end: renewal }],
+			);
+
+			expect(phases).toHaveLength(2);
+			expect(phases[0].discounts).toEqual([{ discount: ACTIVE_DISCOUNT }]);
+			expect(phases[1].start_date).toBe(renewal);
+			expect(phases[1].discounts).toEqual([]);
+		});
+
+		it("keeps a discount that outlasts the phase start or never ends", () => {
+			const currentPhase = buildPhase({
+				start: periodStart,
+				end: renewal,
+				quantity: 41,
+			});
+
+			const phases = scheduleDecreaseAtRenewal(
+				[currentPhase],
+				[
+					{ id: ACTIVE_DISCOUNT, end: renewal + 1 },
+					{ id: "di_forever", end: null },
+				],
+			);
+
+			for (const phase of phases) {
+				expect(phase.discounts).toEqual([
+					{ discount: ACTIVE_DISCOUNT },
+					{ discount: "di_forever" },
+				]);
+			}
+		});
+
+		it("drops the reference a future phase holds to it", () => {
+			const currentPhase = buildPhase({
+				start: periodStart,
+				end: renewal,
+				quantity: 41,
+				discounts: [phaseDiscount({ discount: ACTIVE_DISCOUNT })],
+			});
+			const renewalPhase = buildPhase({
+				start: renewal,
+				end: getUnixTime(addDays(new Date(renewal * 1000), 365)),
+				quantity: 41,
+				discounts: [phaseDiscount({ discount: ACTIVE_DISCOUNT })],
+			});
+
+			const phases = scheduleDecreaseAtRenewal(
+				[currentPhase, renewalPhase],
+				[{ id: ACTIVE_DISCOUNT, end: renewal }],
+			);
+
+			expect(phases).toHaveLength(2);
+			expect(phases[0].discounts).toEqual([{ discount: ACTIVE_DISCOUNT }]);
+			expect(phases[1].discounts).toEqual([]);
+		});
+	});
+
 	describe("phases that have not started yet", () => {
 		it("keeps the coupon a future phase plans to redeem", () => {
 			const currentPhase = buildPhase({

@@ -53,6 +53,7 @@ When a phase starts, Stripe redeems the phase's coupons again unless a discount 
 To keep splits billing-neutral, `activeDiscounts` (the subscription's current `discounts`) is required:
 
 - Phases cut from a phase that already started reference the active discounts by ID, so a running discount keeps running and an expired one is never redeemed again.
+- A phase never references a discount that ends by the time the phase starts, since Stripe rejects it. Only expanded discounts tell when they end: retrieve the subscription with `expand: ['discounts']`.
 - Phases that have not started yet keep the coupons and promotion codes they plan to redeem. References to discounts that are no longer active are dropped, since Stripe rejects them.
 - The legacy `coupon` field is folded into `discounts`, since Stripe rejects updates setting both.
 
