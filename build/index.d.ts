@@ -2,7 +2,7 @@
 
 import Stripe from 'stripe';
 
-export type ActiveDiscount = string | Pick<Stripe.Discount, "id">;
+export type ActiveDiscount = string | (Pick<Stripe.Discount, "id"> & Partial<Pick<Stripe.Discount, "end">>);
 /**
  * Returns the index, in the given phase items, of the item an update targets.
  * Called once per phase the update applies to, so the target can sit at a
